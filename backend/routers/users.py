@@ -475,6 +475,13 @@ def update_user(
         raise HTTPException(status_code=403, detail="Only Super Admin can promote users to Admin")
 
     update_data = payload.model_dump(exclude_unset=True)
+    if "mobile" in update_data and update_data["mobile"]:
+        duplicate_mobile = db.query(User).filter(
+            User.mobile == update_data["mobile"],
+            User.id != user.id,
+        ).first()
+        if duplicate_mobile:
+            raise HTTPException(status_code=409, detail="That mobile number is already in use")
     if requested_role:
         update_data["role_id"] = requested_role.id
         update_data["role"] = requested_role.key if requested_role.key in {"superadmin", "admin", "team_leader", "user"} else "user"

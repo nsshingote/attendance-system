@@ -4,6 +4,7 @@ Pydantic models used for request validation and response serialization.
 """
 
 from datetime import date, datetime, time
+import re
 from zoneinfo import ZoneInfo
 from typing import Optional, List, Literal
 
@@ -90,6 +91,15 @@ class PasswordResetConfirm(BaseModel):
 # =========================================================
 # Users
 # =========================================================
+def normalize_mobile(value: Optional[str]) -> Optional[str]:
+    if value is None:
+        return None
+    normalized = re.sub(r"\s+", "", value)
+    if not normalized:
+        raise ValueError("Mobile number is required")
+    return normalized
+
+
 class UserBase(BaseModel):
     name: str
     mobile: str
@@ -117,6 +127,14 @@ class UserBase(BaseModel):
     attendance_mode: Literal["office", "onsite"] = "office"
     annual_leave: int = 6
 
+    @field_validator("mobile", mode="before")
+    @classmethod
+    def remove_mobile_whitespace(cls, value: str) -> str:
+        normalized = normalize_mobile(value)
+        if normalized is None:
+            raise ValueError("Mobile number is required")
+        return normalized
+
 
 class UserCreate(UserBase):
     date_of_joining: date
@@ -125,6 +143,7 @@ class UserCreate(UserBase):
 
 class UserUpdate(BaseModel):
     name: Optional[str] = None
+    mobile: Optional[str] = None
     email: Optional[EmailStr] = None
     department: Optional[str] = None
     designation: Optional[str] = None
@@ -148,6 +167,11 @@ class UserUpdate(BaseModel):
     status: Optional[str] = None
     attendance_mode: Optional[Literal["office", "onsite"]] = None
     annual_leave: Optional[int] = None
+
+    @field_validator("mobile", mode="before")
+    @classmethod
+    def remove_mobile_whitespace(cls, value: Optional[str]) -> Optional[str]:
+        return normalize_mobile(value)
 
     @field_validator("attendance_mode", mode="before")
     @classmethod
@@ -233,6 +257,11 @@ class PersonalProfileUpdate(BaseModel):
     emergency_contact_name: Optional[str] = None
     emergency_contact_relationship: Optional[str] = None
     emergency_contact_phone: Optional[str] = None
+
+    @field_validator("mobile", mode="before")
+    @classmethod
+    def remove_mobile_whitespace(cls, value: Optional[str]) -> Optional[str]:
+        return normalize_mobile(value)
 
 
 class ProfileEditRequestCreate(BaseModel):

@@ -153,6 +153,7 @@ export default function UsersPage() {
       if (editingUser) {
         await api.put(`/users/${editingUser.id}`, {
           name: values.name,
+          mobile: values.mobile.replace(/\s+/g, ""),
           email: values.email || undefined,
           department: values.department,
           designation: values.designation,
@@ -169,7 +170,7 @@ export default function UsersPage() {
       } else {
         await api.post("/users/", {
           name: values.name,
-          mobile: values.mobile,
+          mobile: values.mobile.replace(/\s+/g, ""),
           email: values.email || undefined,
           department: values.department,
           designation: values.designation,
@@ -284,10 +285,15 @@ export default function UsersPage() {
             <div>
               <label className="mb-1 block text-sm font-medium text-ink-700">Mobile</label>
               <input
-                {...register("mobile", { required: !editingUser })}
-                disabled={!!editingUser}
-                className="w-full rounded-lg border border-ink-200 px-3 py-2 text-sm disabled:bg-ink-100"
+                type="tel"
+                inputMode="tel"
+                {...register("mobile", {
+                  required: "Mobile number is required",
+                  validate: (value) => value.replace(/\s+/g, "").length > 0 || "Mobile number is required",
+                })}
+                className="w-full rounded-lg border border-ink-200 px-3 py-2 text-sm"
               />
+              {errors.mobile && <p className="mt-1 text-xs text-red-600">{errors.mobile.message}</p>}
             </div>
             <div>
               <label className="mb-1 block text-sm font-medium text-ink-700">Email</label>
