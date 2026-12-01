@@ -455,23 +455,11 @@ def get_encashed_days_this_year(db: Session, user_id: int, year: int) -> int:
 
 
 def get_remaining_leave(db: Session, user: User, year: int = None) -> int:
-    """The headline 'Total Leave Balance' — the current leave year's
-    quota minus whatever's actually been used or encashed this year.
-    Before the leave year has started, this is 0. Carrying an unused
-    month's slot into the Carried bucket does NOT reduce this number —
-    only actual usage or approved encashment does."""
-    today = date.today()
-    if today < LEAVE_TRACKING_START_DATE:
-        return 0
-
+    """Return the carried balance plus this month's available Paid slot."""
     accrue_monthly_leave(db, user)
-    year = year or today.year
-
-    quota = get_leave_year_quota(year, user)
-    used = get_used_balance_days_this_year(db, user.id, year)
-    encashed = get_encashed_days_this_year(db, user.id, year)
-
-    return max(quota - used - encashed, 0)
+    carried = user.carried_leave or 0
+    paid_available = paid_leave_available_this_month(db, user)
+    return carried + int(paid_available)
 
 
 def calculate_total_days(from_date, to_date) -> int:

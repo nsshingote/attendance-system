@@ -645,7 +645,7 @@ export default function ReportForm({ userId, attendanceDate, onSuccess, onCancel
           )}
         </td>
         <td className="px-3 py-2 align-top min-w-200px">
-          {session?.role !== "superadmin" ? (
+          {subtypeConfig?.has_description && session?.role !== "superadmin" ? (
             <textarea
               value={data.description || ""}
               onChange={(e) => {
@@ -1100,7 +1100,7 @@ export default function ReportForm({ userId, attendanceDate, onSuccess, onCancel
                       </div>
                     ) : null}
 
-                    {session?.role !== "superadmin" ? (
+                    {selectedSubtypeConfig?.has_description && session?.role !== "superadmin" ? (
                       <div className="col-span-full space-y-2">
                         <label className="mb-1 block text-sm font-medium text-ink-700">Additional Note</label>
                         <textarea

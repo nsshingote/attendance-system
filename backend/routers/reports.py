@@ -53,8 +53,8 @@ IST = ZoneInfo("Asia/Kolkata")
 from schemas import (
     ReportCreate, ReportOut, ReportWithUserOut, ReportStatusResponse,
     DepartmentCreate, DepartmentOut,
-    DynamicReportTypeCreate, DynamicReportTypeOut,
-    DynamicReportSubtypeCreate, DynamicReportSubtypeOut,
+    DynamicReportTypeCreate, DynamicReportTypeUpdate, DynamicReportTypeOut,
+    DynamicReportSubtypeCreate, DynamicReportSubtypeUpdate, DynamicReportSubtypeOut,
     DynamicReportFieldCreate, DynamicReportFieldOut,
     ReportDefaultRowCreate, ReportDefaultRowOut,
     UserDailyRowCreate, UserDailyRowOut,
@@ -1745,6 +1745,30 @@ def delete_department(
     }
 
 # ---------- Admin: Add Type ----------
+@router.get("/admin/types", response_model=List[DynamicReportTypeOut])
+def get_admin_report_types(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_admin_permission("report_structure.manage"))
+):
+    """Admin gets all report types, including soft-disabled entries."""
+    return db.query(DynamicReportType).order_by(
+        DynamicReportType.sort_order,
+        DynamicReportType.id,
+    ).all()
+
+
+@router.get("/admin/subtypes", response_model=List[DynamicReportSubtypeOut])
+def get_admin_report_subtypes(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_admin_permission("report_structure.manage"))
+):
+    """Admin gets all report subtypes, including soft-disabled entries."""
+    return db.query(DynamicReportSubtype).order_by(
+        DynamicReportSubtype.sort_order,
+        DynamicReportSubtype.id,
+    ).all()
+
+
 @router.post("/admin/types", response_model=DynamicReportTypeOut)
 def add_report_type(
     payload: DynamicReportTypeCreate,
@@ -1766,6 +1790,27 @@ def add_report_type(
     log_activity(db, current_user.id, f"Added report type: {payload.name}")
     
     return new_type
+
+
+@router.put("/admin/types/{type_id}", response_model=DynamicReportTypeOut)
+def update_report_type(
+    type_id: int,
+    payload: DynamicReportTypeUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_admin_permission("report_structure.manage"))
+):
+    """Update a type's name without changing its department or defaults."""
+    report_type = db.query(DynamicReportType).filter(
+        DynamicReportType.id == type_id
+    ).first()
+    if not report_type:
+        raise HTTPException(status_code=404, detail="Report type not found")
+
+    report_type.name = payload.name
+    db.commit()
+    db.refresh(report_type)
+    log_activity(db, current_user.id, f"Updated report type: {payload.name}")
+    return report_type
 
 
 # ---------- Admin: Add Subtype ----------
@@ -1793,6 +1838,77 @@ def add_report_subtype(
     log_activity(db, current_user.id, f"Added report subtype: {payload.name}")
     
     return new_subtype
+
+
+@router.put("/admin/subtypes/{subtype_id}", response_model=DynamicReportSubtypeOut)
+def update_report_subtype(
+    subtype_id: int,
+    payload: DynamicReportSubtypeUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_admin_permission("report_structure.manage"))
+):
+    """Update subtype labels and employee-facing field flags in place."""
+    subtype = db.query(DynamicReportSubtype).filter(
+        DynamicReportSubtype.id == subtype_id
+    ).first()
+    if not subtype:
+        raise HTTPException(status_code=404, detail="Report subtype not found")
+
+    subtype.name = payload.name
+    subtype.has_quantity = payload.has_quantity
+    subtype.has_duration = payload.has_duration
+    subtype.has_description = payload.has_description
+    db.commit()
+    db.refresh(subtype)
+    log_activity(db, current_user.id, f"Updated report subtype: {payload.name}")
+    return subtype
+
+
+@router.put("/admin/types/{type_id}/enable")
+def enable_report_type(
+    type_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_admin_permission("report_structure.manage"))
+):
+    """Re-enable a soft-disabled type; its subtypes remain independently disabled."""
+    report_type = db.query(DynamicReportType).filter(
+        DynamicReportType.id == type_id
+    ).first()
+    if not report_type:
+        raise HTTPException(status_code=404, detail="Report type not found")
+
+    report_type.is_active = 1
+    db.commit()
+    log_activity(db, current_user.id, f"Enabled report type: {report_type.name}")
+    return {"message": "Report type enabled successfully"}
+
+
+@router.put("/admin/subtypes/{subtype_id}/enable")
+def enable_report_subtype(
+    subtype_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_admin_permission("report_structure.manage"))
+):
+    """Re-enable a soft-disabled subtype under an active type."""
+    subtype = db.query(DynamicReportSubtype).filter(
+        DynamicReportSubtype.id == subtype_id
+    ).first()
+    if not subtype:
+        raise HTTPException(status_code=404, detail="Report subtype not found")
+
+    report_type = db.query(DynamicReportType).filter(
+        DynamicReportType.id == subtype.type_id
+    ).first()
+    if not report_type or not report_type.is_active:
+        raise HTTPException(
+            status_code=409,
+            detail="Enable the report type before enabling this subtype",
+        )
+
+    subtype.is_active = 1
+    db.commit()
+    log_activity(db, current_user.id, f"Enabled report subtype: {subtype.name}")
+    return {"message": "Report subtype enabled successfully"}
 
 
 # ---------- Admin: Delete Type ----------

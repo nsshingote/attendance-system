@@ -1,8 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import toast from "react-hot-toast";
 import api, { getErrorMessage } from "@/lib/api";
+import { getSession, isSuperAdmin } from "@/lib/auth";
+import { hasPermission, usePermissions } from "@/lib/permissions";
 import AppShell from "@/components/AppShell";
 import Loading from "@/components/Common/Loading";
 
@@ -38,16 +40,23 @@ interface DefaultRow {
   is_default: boolean;
 }
 
+const isActive = (value: boolean | number) => value === true || Number(value) === 1;
+
 export default function ReportStructurePage() {
+  const { permissions } = usePermissions();
+  const session = getSession();
+  const canManage = isSuperAdmin(session?.role)
+    || hasPermission(permissions, "report_structure.manage");
   const [loading, setLoading] = useState(true);
   const [departments, setDepartments] = useState<Department[]>([]);
   const [allTypes, setAllTypes] = useState<ReportType[]>([]);
   const [allSubtypes, setAllSubtypes] = useState<ReportSubtype[]>([]);
-  const [defaultRows, setDefaultRows] = useState<DefaultRow[]>([]);
   const [selectedDept, setSelectedDept] = useState<number | null>(null);
   const [selectedDefaults, setSelectedDefaults] = useState<number[]>([]);
   const [showAddType, setShowAddType] = useState(false);
   const [showAddSubtype, setShowAddSubtype] = useState(false);
+  const [editingTypeId, setEditingTypeId] = useState<number | null>(null);
+  const [editingSubtypeId, setEditingSubtypeId] = useState<number | null>(null);
   const [newTypeName, setNewTypeName] = useState("");
   const [newSubtypeName, setNewSubtypeName] = useState("");
   const [newSubtypeTypeId, setNewSubtypeTypeId] = useState<number | null>(null);
@@ -55,29 +64,59 @@ export default function ReportStructurePage() {
   const [newSubtypeHasDuration, setNewSubtypeHasDuration] = useState(true);
   const [newSubtypeHasDescription, setNewSubtypeHasDescription] = useState(false);
 
-  useEffect(() => {
-    fetchData();
+  const fetchData = useCallback(async () => {
+    const typesPath = canManage ? "/reports/admin/types" : "/reports/types";
+    const subtypesPath = canManage ? "/reports/admin/subtypes" : "/reports/subtypes";
+    const [deptRes, typeRes, subtypeRes] = await Promise.all([
+      api.get<Department[]>("/reports/departments"),
+      api.get<ReportType[]>(typesPath),
+      api.get<ReportSubtype[]>(subtypesPath),
+    ]);
+
+    return {
+      departments: deptRes.data,
+      types: typeRes.data,
+      subtypes: subtypeRes.data,
+    };
+  }, [canManage]);
+
+  const applyFetchedData = useCallback((data: Awaited<ReturnType<typeof fetchData>>) => {
+    setDepartments(data.departments);
+    setAllTypes(data.types);
+    setAllSubtypes(data.subtypes);
   }, []);
 
-  const fetchData = async () => {
+  const refreshData = useCallback(async () => {
     try {
       setLoading(true);
-      const [deptRes, typeRes, subtypeRes] = await Promise.all([
-        api.get("/reports/departments"),
-        api.get("/reports/types"),
-        api.get("/reports/subtypes"),
-      ]);
-
-      setDepartments(deptRes.data);
-      setAllTypes(typeRes.data);
-      setAllSubtypes(subtypeRes.data);
-      setDefaultRows([]);
+      applyFetchedData(await fetchData());
     } catch (error) {
       toast.error(getErrorMessage(error));
     } finally {
       setLoading(false);
     }
-  };
+  }, [applyFetchedData, fetchData]);
+
+  useEffect(() => {
+    let active = true;
+    fetchData()
+      .then((data) => {
+        if (active) {
+          applyFetchedData(data);
+          setLoading(false);
+        }
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          toast.error(getErrorMessage(error));
+          setLoading(false);
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [applyFetchedData, fetchData]);
 
   const getSubtypesForDepartment = (deptId: number) => {
     const types = allTypes.filter(t => t.department_id === deptId && t.is_active);
@@ -94,7 +133,7 @@ export default function ReportStructurePage() {
     try {
       await api.delete(`/reports/admin/types/${typeId}`);
       toast.success("Report type deleted");
-      await fetchData();
+      await refreshData();
       if (selectedDept) {
         await handleDepartmentChange(selectedDept);
       }
@@ -112,7 +151,7 @@ export default function ReportStructurePage() {
     try {
       await api.delete(`/reports/admin/subtypes/${subtypeId}`);
       toast.success("Report subtype deleted");
-      await fetchData();
+      await refreshData();
       if (selectedDept) {
         await handleDepartmentChange(selectedDept);
       }
@@ -127,7 +166,6 @@ export default function ReportStructurePage() {
       const defaultRes = await api.get("/reports/default-rows", {
         params: { department_id: deptId }
       });
-      setDefaultRows(defaultRes.data);
       const existingDefaults = defaultRes.data
         // MySQL may serialize the TINYINT flag as 1 instead of true.
         // Normalize both representations so saved defaults are visibly checked.
@@ -139,24 +177,32 @@ export default function ReportStructurePage() {
     }
   };
 
-  const handleAddType = async () => {
-    if (!selectedDept || !newTypeName.trim()) {
+  const handleSaveType = async () => {
+    if ((!editingTypeId && !selectedDept) || !newTypeName.trim()) {
       toast.error("Please select a department and enter a type name");
       return;
     }
 
     try {
-      await api.post("/reports/admin/types", {
-        department_id: selectedDept,
-        name: newTypeName.trim(),
-        sort_order: 0,
-        is_active: true,
-      });
-      toast.success("Type added successfully");
+      if (editingTypeId !== null) {
+        await api.put(`/reports/admin/types/${editingTypeId}`, {
+          name: newTypeName.trim(),
+        });
+        toast.success("Type updated successfully");
+      } else {
+        await api.post("/reports/admin/types", {
+          department_id: selectedDept,
+          name: newTypeName.trim(),
+          sort_order: 0,
+          is_active: true,
+        });
+        toast.success("Type added successfully");
+      }
       setNewTypeName("");
+      setEditingTypeId(null);
       setShowAddType(false);
-      await fetchData();
-      if (selectedDept) {
+      await refreshData();
+      if (selectedDept !== null) {
         await handleDepartmentChange(selectedDept);
       }
     } catch (error) {
@@ -164,33 +210,80 @@ export default function ReportStructurePage() {
     }
   };
 
-  const handleAddSubtype = async () => {
-    if (!newSubtypeTypeId || !newSubtypeName.trim()) {
+  const handleSaveSubtype = async () => {
+    if ((!editingSubtypeId && !newSubtypeTypeId) || !newSubtypeName.trim()) {
       toast.error("Please select a type and enter a subtype name");
       return;
     }
 
     try {
-      await api.post("/reports/admin/subtypes", {
-        type_id: newSubtypeTypeId,
+      const payload = {
         name: newSubtypeName.trim(),
         has_quantity: newSubtypeHasQuantity,
         has_duration: newSubtypeHasDuration,
         has_description: newSubtypeHasDescription,
-        sort_order: 0,
-        is_active: true,
-      });
-      toast.success("Subtype added successfully");
+      };
+      if (editingSubtypeId !== null) {
+        await api.put(`/reports/admin/subtypes/${editingSubtypeId}`, payload);
+        toast.success("Subtype updated successfully");
+      } else {
+        await api.post("/reports/admin/subtypes", {
+          ...payload,
+          type_id: newSubtypeTypeId,
+          sort_order: 0,
+          is_active: true,
+        });
+        toast.success("Subtype added successfully");
+      }
       setNewSubtypeName("");
       setNewSubtypeTypeId(null);
       setNewSubtypeHasQuantity(true);
       setNewSubtypeHasDuration(true);
       setNewSubtypeHasDescription(false);
+      setEditingSubtypeId(null);
       setShowAddSubtype(false);
-      await fetchData();
-      if (selectedDept) {
+      await refreshData();
+      if (selectedDept !== null) {
         await handleDepartmentChange(selectedDept);
       }
+    } catch (error) {
+      toast.error(getErrorMessage(error));
+    }
+  };
+
+  const editType = (type: ReportType) => {
+    setEditingTypeId(type.id);
+    setNewTypeName(type.name);
+    setShowAddType(true);
+  };
+
+  const editSubtype = (subtype: ReportSubtype) => {
+    setEditingSubtypeId(subtype.id);
+    setNewSubtypeTypeId(subtype.type_id);
+    setNewSubtypeName(subtype.name);
+    setNewSubtypeHasQuantity(isActive(subtype.has_quantity));
+    setNewSubtypeHasDuration(isActive(subtype.has_duration));
+    setNewSubtypeHasDescription(isActive(subtype.has_description));
+    setShowAddSubtype(true);
+  };
+
+  const enableType = async (typeId: number) => {
+    try {
+      await api.put(`/reports/admin/types/${typeId}/enable`);
+      toast.success("Type enabled");
+      await refreshData();
+      if (selectedDept !== null) await handleDepartmentChange(selectedDept);
+    } catch (error) {
+      toast.error(getErrorMessage(error));
+    }
+  };
+
+  const enableSubtype = async (subtypeId: number) => {
+    try {
+      await api.put(`/reports/admin/subtypes/${subtypeId}/enable`);
+      toast.success("Subtype enabled");
+      await refreshData();
+      if (selectedDept !== null) await handleDepartmentChange(selectedDept);
     } catch (error) {
       toast.error(getErrorMessage(error));
     }
@@ -216,12 +309,6 @@ export default function ReportStructurePage() {
         subtype_ids: selectedDefaults,
       });
       toast.success("Default rows saved successfully!");
-      
-      // Refresh default rows
-      const defaultRes = await api.get("/reports/default-rows", {
-        params: { department_id: selectedDept }
-      });
-      setDefaultRows(defaultRes.data);
     } catch (error) {
       toast.error(getErrorMessage(error));
     }
@@ -273,13 +360,25 @@ export default function ReportStructurePage() {
                 </div>
                 <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:flex-wrap">
                   <button
-                    onClick={() => setShowAddType(true)}
+                    onClick={() => {
+                      setEditingTypeId(null);
+                      setNewTypeName("");
+                      setShowAddType(true);
+                    }}
                     className="rounded-lg border border-ink-200 bg-white px-3 py-2 text-sm font-medium text-ink-600 hover:bg-ink-50"
                   >
                     + Add Type
                   </button>
                   <button
-                    onClick={() => setShowAddSubtype(true)}
+                    onClick={() => {
+                      setEditingSubtypeId(null);
+                      setNewSubtypeName("");
+                      setNewSubtypeTypeId(null);
+                      setNewSubtypeHasQuantity(true);
+                      setNewSubtypeHasDuration(true);
+                      setNewSubtypeHasDescription(false);
+                      setShowAddSubtype(true);
+                    }}
                     className="rounded-lg border border-ink-200 bg-white px-3 py-2 text-sm font-medium text-ink-600 hover:bg-ink-50"
                     disabled={allTypes.filter((t) => t.department_id === selectedDept).length === 0}
                   >
@@ -329,7 +428,7 @@ export default function ReportStructurePage() {
                 <div className="mb-4 flex flex-wrap items-center justify-between gap-4">
                   <div>
                     <h3 className="text-base font-semibold text-ink-900">Report Types and Subtypes</h3>
-                    <p className="mt-1 text-sm text-ink-600">Delete entries for future use only. Historical reports remain unchanged.</p>
+                    <p className="mt-1 text-sm text-ink-600">Deleted entries are disabled for future use. Historical report values remain unchanged.</p>
                   </div>
                 </div>
 
@@ -339,25 +438,67 @@ export default function ReportStructurePage() {
                       <div className="flex flex-wrap items-center justify-between gap-3">
                         <div>
                           <p className="font-medium text-ink-900">{type.name}</p>
-                          <p className="text-xs text-ink-500">Report type</p>
+                          <p className="text-xs text-ink-500">
+                            Report type{isActive(type.is_active) ? "" : " · Disabled"}
+                          </p>
                         </div>
-                        <button
-                          onClick={() => handleDeleteType(type.id)}
-                          className="min-h-11 w-full rounded-lg border border-red-200 bg-white px-3 py-2 text-sm font-medium text-red-600 hover:bg-red-50 sm:w-auto"
-                        >
-                          Delete Type
-                        </button>
+                        <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">
+                          {canManage && (
+                            <button
+                              onClick={() => editType(type)}
+                              className="min-h-11 rounded-lg border border-ink-200 bg-white px-3 py-2 text-sm font-medium text-ink-700 hover:bg-ink-50"
+                            >
+                              Edit Type
+                            </button>
+                          )}
+                          {canManage && !isActive(type.is_active) && (
+                            <button
+                              onClick={() => enableType(type.id)}
+                              className="min-h-11 rounded-lg border border-emerald-200 bg-white px-3 py-2 text-sm font-medium text-emerald-700 hover:bg-emerald-50"
+                            >
+                              Enable Type
+                            </button>
+                          )}
+                          <button
+                            onClick={() => handleDeleteType(type.id)}
+                            className="min-h-11 rounded-lg border border-red-200 bg-white px-3 py-2 text-sm font-medium text-red-600 hover:bg-red-50"
+                          >
+                            Delete Type
+                          </button>
+                        </div>
                       </div>
                       <div className="mt-3 space-y-2">
-                        {allSubtypes.filter((subtype) => subtype.type_id === type.id && subtype.is_active).map((subtype) => (
+                        {allSubtypes.filter((subtype) => subtype.type_id === type.id).map((subtype) => (
                           <div key={subtype.id} className="flex flex-col gap-2 rounded-lg border border-ink-200 bg-ink-50 px-3 py-2 sm:flex-row sm:items-center sm:justify-between">
-                            <span className="text-sm text-ink-700">{subtype.name}</span>
-                            <button
-                              onClick={() => handleDeleteSubtype(subtype.id)}
-                              className="min-h-10 w-full rounded-lg border border-red-200 bg-white px-2.5 py-1.5 text-xs font-medium text-red-600 hover:bg-red-50 sm:w-auto"
-                            >
-                              Delete Subtype
-                            </button>
+                            <span className="text-sm text-ink-700">
+                              {subtype.name}
+                              {!isActive(subtype.is_active) && <span className="ml-2 text-xs text-ink-500">(Disabled)</span>}
+                            </span>
+                            <div className="flex flex-col gap-2 sm:flex-row">
+                              {canManage && (
+                                <button
+                                  onClick={() => editSubtype(subtype)}
+                                  className="min-h-10 rounded-lg border border-ink-200 bg-white px-2.5 py-1.5 text-xs font-medium text-ink-700 hover:bg-white"
+                                >
+                                  Edit Subtype
+                                </button>
+                              )}
+                              {canManage && !isActive(subtype.is_active) && (
+                                <button
+                                  onClick={() => enableSubtype(subtype.id)}
+                                  disabled={!isActive(type.is_active)}
+                                  className="min-h-10 rounded-lg border border-emerald-200 bg-white px-2.5 py-1.5 text-xs font-medium text-emerald-700 hover:bg-emerald-50 disabled:opacity-50"
+                                >
+                                  Enable Subtype
+                                </button>
+                              )}
+                              <button
+                                onClick={() => handleDeleteSubtype(subtype.id)}
+                                className="min-h-10 rounded-lg border border-red-200 bg-white px-2.5 py-1.5 text-xs font-medium text-red-600 hover:bg-red-50"
+                              >
+                                Delete Subtype
+                              </button>
+                            </div>
                           </div>
                         ))}
                       </div>
@@ -373,7 +514,9 @@ export default function ReportStructurePage() {
       {showAddType && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 px-4">
           <div className="w-full max-w-md rounded-xl bg-white p-6 shadow-xl">
-            <h3 className="mb-4 text-lg font-semibold text-ink-900">Add New Type</h3>
+            <h3 className="mb-4 text-lg font-semibold text-ink-900">
+              {editingTypeId !== null ? "Edit Type" : "Add New Type"}
+            </h3>
             <div className="space-y-4">
               <div>
                 <label className="mb-1 block text-sm font-medium text-ink-700">Type Name</label>
@@ -387,16 +530,20 @@ export default function ReportStructurePage() {
             </div>
             <div className="mt-6 flex justify-end gap-2">
               <button
-                onClick={() => setShowAddType(false)}
+                onClick={() => {
+                  setShowAddType(false);
+                  setEditingTypeId(null);
+                  setNewTypeName("");
+                }}
                 className="rounded-lg border border-ink-200 px-4 py-2 text-sm font-medium text-ink-600 hover:bg-ink-50"
               >
                 Cancel
               </button>
               <button
-                onClick={handleAddType}
+                onClick={handleSaveType}
                 className="rounded-lg bg-brand-500 px-4 py-2 text-sm font-semibold text-white hover:bg-brand-600"
               >
-                Save Type
+                {editingTypeId !== null ? "Update Type" : "Save Type"}
               </button>
             </div>
           </div>
@@ -406,23 +553,31 @@ export default function ReportStructurePage() {
       {showAddSubtype && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 px-4">
           <div className="w-full max-w-lg rounded-xl bg-white p-6 shadow-xl">
-            <h3 className="mb-4 text-lg font-semibold text-ink-900">Add New Subtype</h3>
+            <h3 className="mb-4 text-lg font-semibold text-ink-900">
+              {editingSubtypeId !== null ? "Edit Subtype" : "Add New Subtype"}
+            </h3>
             <div className="grid gap-4">
-              <div>
-                <label className="mb-1 block text-sm font-medium text-ink-700">Type</label>
-                <select
-                  value={newSubtypeTypeId || ""}
-                  onChange={(e) => setNewSubtypeTypeId(Number(e.target.value))}
-                  className="w-full rounded-lg border border-ink-200 px-3 py-2 text-sm"
-                >
-                  <option value="">Select Type</option>
-                  {allTypes
-                    .filter((type) => type.department_id === selectedDept)
-                    .map((type) => (
-                      <option key={type.id} value={type.id}>{type.name}</option>
-                    ))}
-                </select>
-              </div>
+              {editingSubtypeId !== null ? (
+                <p className="text-sm text-ink-600">
+                  Type: {allTypes.find((type) => type.id === newSubtypeTypeId)?.name || "Unavailable"}
+                </p>
+              ) : (
+                <div>
+                  <label className="mb-1 block text-sm font-medium text-ink-700">Type</label>
+                  <select
+                    value={newSubtypeTypeId || ""}
+                    onChange={(e) => setNewSubtypeTypeId(Number(e.target.value))}
+                    className="w-full rounded-lg border border-ink-200 px-3 py-2 text-sm"
+                  >
+                    <option value="">Select Type</option>
+                    {allTypes
+                      .filter((type) => type.department_id === selectedDept && isActive(type.is_active))
+                      .map((type) => (
+                        <option key={type.id} value={type.id}>{type.name}</option>
+                      ))}
+                  </select>
+                </div>
+              )}
               <div>
                 <label className="mb-1 block text-sm font-medium text-ink-700">Subtype Name</label>
                 <input
@@ -433,6 +588,15 @@ export default function ReportStructurePage() {
                 />
               </div>
               <div className="grid grid-cols-3 gap-3">
+                <label className="flex items-center gap-2 rounded-lg border border-ink-200 px-3 py-2 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={newSubtypeHasDescription}
+                    onChange={(e) => setNewSubtypeHasDescription(e.target.checked)}
+                    className="h-4 w-4 rounded border-ink-300 text-brand-600 focus:ring-brand-500"
+                  />
+                  Description
+                </label>
                 <label className="flex items-center gap-2 rounded-lg border border-ink-200 px-3 py-2 text-sm">
                   <input
                     type="checkbox"
@@ -451,29 +615,28 @@ export default function ReportStructurePage() {
                   />
                   Duration
                 </label>
-                <label className="flex items-center gap-2 rounded-lg border border-ink-200 px-3 py-2 text-sm">
-                  <input
-                    type="checkbox"
-                    checked={newSubtypeHasDescription}
-                    onChange={(e) => setNewSubtypeHasDescription(e.target.checked)}
-                    className="h-4 w-4 rounded border-ink-300 text-brand-600 focus:ring-brand-500"
-                  />
-                  Description
-                </label>
               </div>
             </div>
             <div className="mt-6 flex justify-end gap-2">
               <button
-                onClick={() => setShowAddSubtype(false)}
+                onClick={() => {
+                  setShowAddSubtype(false);
+                  setEditingSubtypeId(null);
+                  setNewSubtypeName("");
+                  setNewSubtypeTypeId(null);
+                  setNewSubtypeHasQuantity(true);
+                  setNewSubtypeHasDuration(true);
+                  setNewSubtypeHasDescription(false);
+                }}
                 className="rounded-lg border border-ink-200 px-4 py-2 text-sm font-medium text-ink-600 hover:bg-ink-50"
               >
                 Cancel
               </button>
               <button
-                onClick={handleAddSubtype}
+                onClick={handleSaveSubtype}
                 className="rounded-lg bg-brand-500 px-4 py-2 text-sm font-semibold text-white hover:bg-brand-600"
               >
-                Save Subtype
+                {editingSubtypeId !== null ? "Update Subtype" : "Save Subtype"}
               </button>
             </div>
           </div>

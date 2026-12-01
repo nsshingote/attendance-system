@@ -1141,6 +1141,22 @@ class DynamicReportTypeCreate(DynamicReportTypeBase):
     pass
 
 
+class _DynamicReportNameUpdate(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        name = value.strip()
+        if not name:
+            raise ValueError("Name is required")
+        return name
+
+
+class DynamicReportTypeUpdate(_DynamicReportNameUpdate):
+    pass
+
+
 class DynamicReportTypeOut(ORMBase):
     id: int
     department_id: int
@@ -1165,6 +1181,12 @@ class DynamicReportSubtypeBase(BaseModel):
 
 class DynamicReportSubtypeCreate(DynamicReportSubtypeBase):
     pass
+
+
+class DynamicReportSubtypeUpdate(_DynamicReportNameUpdate):
+    has_quantity: bool
+    has_duration: bool
+    has_description: bool
 
 
 class DynamicReportSubtypeOut(ORMBase):

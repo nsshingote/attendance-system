@@ -73,6 +73,7 @@ from utils.leave_calculator import (
     accrue_monthly_leave,
     allocate_leave_days,
     get_leave_year_quota,
+    get_remaining_leave,
     paid_leave_available_this_month,
 )
 from services.salary_attendance import derive_salary_attendance_counts
@@ -227,6 +228,37 @@ def test_future_joiner_has_no_paid_slot_before_eligible_month(db_session: Sessio
 
     assert user.last_leave_accrual_date == date(2026, 10, 1)
     assert user.carried_leave == 0
+
+
+@pytest.mark.parametrize(
+    ("carried_leave", "paid_available", "expected_total"),
+    [
+        (5, True, 6),
+        (5, False, 5),
+        (0, True, 1),
+        (0, False, 0),
+    ],
+)
+def test_remaining_leave_is_carried_balance_plus_current_paid_slot(
+    db_session: Session,
+    carried_leave: int,
+    paid_available: bool,
+    expected_total: int,
+):
+    user = create_user(db_session)
+    user.carried_leave = carried_leave
+    db_session.commit()
+
+    with (
+        patch("utils.leave_calculator.accrue_monthly_leave") as accrue,
+        patch(
+            "utils.leave_calculator.paid_leave_available_this_month",
+            return_value=paid_available,
+        ),
+    ):
+        assert get_remaining_leave(db_session, user) == expected_total
+
+    accrue.assert_called_once_with(db_session, user)
 
 
 def test_joining_date_change_is_rejected_after_accrual_started(
